@@ -3,6 +3,7 @@ const http = require("http");
 const { WebSocketServer } = require("ws");
 
 const MAX_JOGADORES = 4;
+const SILENCIO_MAXIMO = 20000; // ms sem notícia: quem está numa sala manda várias por segundo
 const salas = new Map(); // código -> { nome, publica, jogadores: Map(id -> ws), dono }
 let proximoId = 1;
 
@@ -40,9 +41,11 @@ function sair(ws) {
 
 wss.on("connection", (ws) => {
   ws.id = proximoId++;
+  ws.visto = Date.now();
   ws.on("error", () => {});
   ws.on("close", () => sair(ws));
   ws.on("message", (dados) => {
+    ws.visto = Date.now();
     let m;
     try { m = JSON.parse(dados); } catch { return; }
     if (!m || typeof m !== "object") return;
@@ -64,5 +67,14 @@ wss.on("connection", (ws) => {
     }
   });
 });
+
+// Tira quem fechou o jogo sem avisar, para não sobrar sala vazia na lista.
+setInterval(() => {
+  for (const ws of wss.clients)
+    if (Date.now() - ws.visto > SILENCIO_MAXIMO) {
+      sair(ws);
+      ws.terminate();
+    }
+}, 5000);
 
 web.listen(process.env.PORT || 8080, () => console.log("Servidor do Daka na porta " + (process.env.PORT || 8080)));
