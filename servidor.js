@@ -3,7 +3,6 @@ const http = require("http");
 const { WebSocketServer } = require("ws");
 
 const MAX_JOGADORES = 4;
-const SILENCIO_MAXIMO = 20000; // ms sem notícia: quem está numa sala manda várias por segundo
 const salas = new Map(); // código -> { nome, publica, jogadores: Map(id -> ws), dono }
 let proximoId = 1;
 
@@ -35,17 +34,23 @@ function sair(ws) {
   if (!s) return;
   s.jogadores.delete(ws.id);
   if (s.jogadores.size === 0) return salas.delete([...salas].find(([, v]) => v === s)[0]);
-  if (s.dono === ws.id) s.dono = s.jogadores.keys().next().value; // outro vira o dono
   for (const outro of s.jogadores.values()) enviar(outro, { t: "saiu", id: ws.id, dono: s.dono });
+  if (s.dono === ws.id) fechar(s); // libera o código para o dono retomar
+}
+
+function fechar(s) {
+  for (const outro of s.jogadores.values()) outro.sala = null;
+  s.jogadores.clear();
+  for (const [codigo, v] of salas) if (v === s) salas.delete(codigo);
 }
 
 wss.on("connection", (ws) => {
   ws.id = proximoId++;
-  ws.visto = Date.now();
+  ws.vivo = true;
+  ws.on("pong", () => (ws.vivo = true));
   ws.on("error", () => {});
   ws.on("close", () => sair(ws));
   ws.on("message", (dados) => {
-    ws.visto = Date.now();
     let m;
     try { m = JSON.parse(dados); } catch { return; }
     if (!m || typeof m !== "object") return;
@@ -54,8 +59,15 @@ wss.on("connection", (ws) => {
         .map(([codigo, s]) => ({ codigo, nome: s.nome, jogadores: s.jogadores.size }));
       enviar(ws, { t: "salas", lista });
     } else if (m.t === "criar" && !ws.sala) {
-      const codigo = novoCodigo();
-      salas.set(codigo, { nome: String(m.nome || "Sala").slice(0, 20), publica: !!m.publica, jogadores: new Map(), dono: ws.id });
+      const chave = String(m.chave || "");
+      let codigo = String(m.codigo || "");
+      const velha = salas.get(codigo);
+      if (velha && chave && velha.chave === chave) { // o dono voltou antes de o servidor notar a queda
+        for (const outro of velha.jogadores.values()) enviar(outro, { t: "saiu", id: velha.dono, dono: velha.dono });
+        fechar(velha);
+      }
+      if (!/^[A-Z2-9]{5}$/.test(codigo) || salas.has(codigo)) codigo = novoCodigo();
+      salas.set(codigo, { chave, nome: String(m.nome || "Sala").slice(0, 20), publica: !!m.publica, jogadores: new Map(), dono: ws.id });
       entrar(ws, codigo);
     } else if (m.t === "entrar" && !ws.sala) {
       entrar(ws, String(m.codigo || "").toUpperCase());
@@ -68,13 +80,13 @@ wss.on("connection", (ws) => {
   });
 });
 
-// Tira quem fechou o jogo sem avisar, para não sobrar sala vazia na lista.
+// derruba conexões mortas, para não ficar "fantasma" na sala
 setInterval(() => {
-  for (const ws of wss.clients)
-    if (Date.now() - ws.visto > SILENCIO_MAXIMO) {
-      sair(ws);
-      ws.terminate();
-    }
-}, 5000);
+  for (const ws of wss.clients) {
+    if (!ws.vivo) { ws.terminate(); continue; }
+    ws.vivo = false;
+    ws.ping();
+  }
+}, 15000);
 
 web.listen(process.env.PORT || 8080, () => console.log("Servidor do Daka na porta " + (process.env.PORT || 8080)));
