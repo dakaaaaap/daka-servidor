@@ -7,7 +7,7 @@ const salas = new Map(); // código -> { nome, publica, jogadores: Map(id -> ws)
 let proximoId = 1;
 
 const web = http.createServer((req, res) => res.end("Servidor do Daka ligado\n"));
-const wss = new WebSocketServer({ server: web, maxPayload: 64 * 1024 });
+const wss = new WebSocketServer({ server: web, maxPayload: 1024 * 1024 });
 const enviar = (ws, m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
 
 function novoCodigo() {
